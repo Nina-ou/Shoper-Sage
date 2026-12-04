@@ -198,6 +198,32 @@
       word-break:break-all;
     }
 
+    /* Markdown 答案排版：覆盖 .bubble 的 white-space:pre-wrap */
+    .answer-text{
+      white-space:normal;
+      line-height:1.72;
+      word-break:break-word;
+    }
+    .answer-text .md-h{
+      font-weight:700;
+      font-size:15px;
+      margin:14px 0 6px;
+      color:var(--text);
+    }
+    .answer-text .md-h:first-child{margin-top:0}
+    .answer-text .md-p{margin:6px 0}
+    .answer-text .md-list{margin:6px 0 8px 20px;padding:0}
+    .answer-text .md-list li{margin:4px 0}
+    .answer-text code{
+      background:rgba(122,134,154,.14);
+      padding:1px 5px;
+      border-radius:4px;
+      font-size:.92em;
+    }
+    .answer-text a{color:var(--brand);text-decoration:none}
+    .answer-text strong{font-weight:700}
+    .answer-text em{font-style:normal;color:#56657a}
+
     .typing{
       display:inline-flex;gap:6px;align-items:center;
     }
@@ -335,6 +361,73 @@
         .replaceAll('>','&gt;')
         .replaceAll('"','&quot;')
         .replaceAll("'","&#039;");
+    }
+
+    // ===== 答案的 Markdown 渲染 =====
+    // true  ：把 **加粗** / * 列表 渲染成真正的排版，屏幕上不再出现星号
+    // false ：纯文本模式，只去掉星号等标记，不生成加粗/列表结构
+    const RENDER_MARKDOWN = true;
+
+    function mdInline(s){
+      // 先转义，避免 LLM 输出里的 HTML 造成注入
+      let t = escapeHtml(s);
+      t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+      t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      t = t.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+      // 剩下的孤立星号（包括流式输出中还没闭合的 **）全部去掉
+      t = t.replace(/\*/g, '');
+      return t;
+    }
+
+    function renderMarkdown(src){
+      const lines = String(src || '').replace(/\r\n/g, '\n').split('\n');
+      const out = [];
+      let listType = null;
+      const closeList = () => {
+        if(listType){ out.push(`</${listType}>`); listType = null; }
+      };
+      for(const raw of lines){
+        const line = raw.replace(/\s+$/g, '');
+        if(!line.trim()){ closeList(); continue; }
+
+        // LLM 常用「整行 **...**」当小标题
+        const h = line.match(/^\s*\*{2}(.+?)\*{2}\s*$/);
+        if(h){
+          closeList();
+          out.push(`<div class="md-h">${mdInline(h[1])}</div>`);
+          continue;
+        }
+        // 无序列表：兼容 "* xxx"、"*xxx"（LLM 偶尔漏空格）、"- xxx"
+        const ul = line.match(/^\s*[-*+][ \t]+(.*)$/) || line.match(/^\s*\*([^\s*].*)$/);
+        if(ul){
+          if(listType !== 'ul'){ closeList(); out.push('<ul class="md-list">'); listType = 'ul'; }
+          out.push(`<li>${mdInline(ul[1])}</li>`);
+          continue;
+        }
+        // 有序列表 1. / 1)
+        const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+        if(ol){
+          if(listType !== 'ol'){ closeList(); out.push('<ol class="md-list">'); listType = 'ol'; }
+          out.push(`<li>${mdInline(ol[1])}</li>`);
+          continue;
+        }
+        closeList();
+        out.push(`<p class="md-p">${mdInline(line)}</p>`);
+      }
+      closeList();
+      return out.join('');
+    }
+
+    function stripMarkdown(src){
+      return String(src || '')
+        .replace(/^\s*\*{2}(.+?)\*{2}\s*$/gm, '$1')
+        .replace(/^\s*[-*+][ \t]+/gm, '• ')
+        .replace(/^\s*\*([^\s*])/gm, '• $1')
+        .replace(/\*\*(.+?)\*\*/g, '$1')
+        .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1$2')
+        .replace(/\*/g, '');
     }
 
     function isImageUrl(url){
@@ -483,7 +576,9 @@
       if((text || '').trim().length > 0){
         const textEl = document.createElement('div');
         textEl.className = 'answer-text';
-        textEl.textContent = text;
+        // 用 Markdown 渲染替换原来的 textContent，避免把 ** 和列表星号原样显示出来
+        if(RENDER_MARKDOWN) textEl.innerHTML = renderMarkdown(text);
+        else textEl.textContent = stripMarkdown(text);
         containerEl.appendChild(textEl);
       }else{
         const textEl = document.createElement('div');
@@ -687,14 +782,14 @@
     }
 
     async function submitQuery(text){
-      const isStream = streamToggle.checked;
+      const is_stream = streamToggle.checked;
       const res = await fetch(`${API_BASE}/query`, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({
           query: text,
           session_id: sessionId,
-          is_stream: isStream
+          is_stream: is_stream
         })
       });
       if(!res.ok){
@@ -739,15 +834,15 @@
       sendBtn.disabled = true;
 
       try{
-        const isStream = streamToggle.checked;
-        console.log('[perf] B submitQuery start', performance.now(), { isStream });
+        const is_stream = streamToggle.checked;
+        console.log('[perf] B submitQuery start', performance.now(), { is_stream });
         const data = await submitQuery(text);
         console.log('[perf] B submitQuery end', performance.now(), data);
         
         // 渲染初始状态
         renderProgress(botMsgEl, [], [], 'pending');
 
-        if (!isStream) {
+        if (!is_stream) {
           // 非流式：直接拿到结果
           // data: { session_id, answer, done_list, error, message }
           renderProgress(botMsgEl, data.done_list || [], [], 'completed');

@@ -1,9 +1,29 @@
+import gc
+import threading
+
 from pymilvus.model.hybrid import BGEM3EmbeddingFunction
 from common.logging.logger import logger
 from common.config.embedding_config import embedding_config
 
 # 模型单例对象，避免重复初始化
 _bge_m3_ef = None
+# LangGraph 的 node_search_embedding / node_search_embedding_hyde 是并行分支，
+# 不加锁会让多个线程同时进入初始化，各自加载一份 ~2GB 的模型，直接把内存打爆
+_bge_m3_lock = threading.Lock()
+
+def release_bge_m3_ef():
+    """释放 BGE-M3 单例（供低频的文档导入流程在用完后调用，回收约 2GB 内存）。"""
+    global _bge_m3_ef
+    with _bge_m3_lock:
+        if _bge_m3_ef is None:
+            return
+        try:
+            _bge_m3_ef.model.stop_self_pool()
+        except Exception as e:
+            logger.warning(f"释放 BGE-M3 模型池时出现异常，已忽略：{e}")
+        _bge_m3_ef = None
+    gc.collect()
+    logger.info("BGE-M3 模型已释放，下次调用会重新懒加载")
 
 def get_bge_m3_ef():
     """
@@ -11,41 +31,66 @@ def get_bge_m3_ef():
     :return: 初始化完成的BGEM3EmbeddingFunction实例
     """
     global _bge_m3_ef
-    # 单例模式：已初始化则直接返回，避免重复加载模型
+    # 双重检查锁：第一层快速返回，第二层保证并发分支只加载一次
     if _bge_m3_ef is not None:
         logger.debug("BGE-M3模型单例已存在，直接返回实例")
         return _bge_m3_ef
 
-    # 从环境变量加载配置，无配置则使用默认值
-    # 本地有可以使用本地地址！ 没有使用 "BAAI/bge-m3" 会自动下载！ 如果云端部署也可以使用url地址！
-    model_name = embedding_config.bge_m3_path or "BAAI/bge-m3"
-    device = embedding_config.bge_device or "cpu"
-    use_fp16 = embedding_config.bge_fp16 or False
+    with _bge_m3_lock:
+        if _bge_m3_ef is not None:
+            logger.debug("BGE-M3模型单例已存在，直接返回实例")
+            return _bge_m3_ef
 
-    # 打印模型初始化配置，便于问题排查
-    logger.info(
-        "开始初始化BGE-M3模型",
-        extra={
-            "model_name": model_name,
-            "device": device,
-            "use_fp16": use_fp16,
-            "normalize_embeddings": True
-        }
-    )
+        # 从环境变量加载配置，无配置则使用默认值
+        # 本地有可以使用本地地址！ 没有使用 "BAAI/bge-m3" 会自动下载！ 如果云端部署也可以使用url地址！
+        model_name = embedding_config.bge_m3_path or "BAAI/bge-m3"
+        device = embedding_config.bge_device or "cpu"
+        use_fp16 = embedding_config.bge_fp16 or False
+        use_bf16 = embedding_config.bge_bf16 and device == "cpu" and not use_fp16
 
-    try:
-        # 初始化BGE-M3模型，开启原生L2归一化（适配Milvus IP内积检索）
-        _bge_m3_ef = BGEM3EmbeddingFunction(
+        model_kwargs = dict(
             model_name=model_name,
             device=device,
             use_fp16=use_fp16,
             normalize_embeddings=True  # 模型原生对稠密向量做L2归一化
         )
-        logger.success("BGE-M3模型初始化成功，已开启原生L2归一化")
-        return _bge_m3_ef
-    except Exception as e:
-        logger.error(f"BGE-M3模型初始化失败：{str(e)}", exc_info=True)
-        raise  # 向上抛出异常，由调用方处理
+        if use_bf16:
+            # CPU 上 fp16 会触发 LayerNormKernelImpl 报错，bf16 可正常使用；
+            # dtype=bfloat16 让构造时的 250002x1024 词嵌入矩阵从 976MiB 降到 488MiB，
+            # 可降低「加载那一刻」的峰值内存。
+            # 注意：FlagEmbedding 在 CPU 上 encode 时会执行 self.model.float() 转回 fp32，
+            # 因此常驻内存不会减半，这不是长期省内存方案，真正省内存要靠减少并发模型副本。
+            model_kwargs["use_bf16"] = True
+            logger.info("BGE-M3 将以 bfloat16 加载（降低加载瞬间峰值，encode 时仍会转回 fp32）")
+
+        # 打印模型初始化配置，便于问题排查
+        logger.info(
+            "开始初始化BGE-M3模型",
+            extra={
+                "model_name": model_name,
+                "device": device,
+                "use_fp16": use_fp16,
+                "use_bf16": use_bf16,
+                "normalize_embeddings": True
+            }
+        )
+
+        try:
+            # 初始化BGE-M3模型，开启原生L2归一化（适配Milvus IP内积检索）
+            _bge_m3_ef = BGEM3EmbeddingFunction(**model_kwargs)
+            logger.success("BGE-M3模型初始化成功，已开启原生L2归一化")
+            return _bge_m3_ef
+        except Exception as e:
+            if "not enough memory" in str(e) or "DefaultCPUAllocator" in str(e):
+                logger.error(
+                    "BGE-M3模型加载失败：系统可提交内存不足。请关闭占用内存的其他进程"
+                    "（尤其是同样加载了 BGE-M3 的 file_import_service），"
+                    "或在 .env 中设置 BGE_BF16=1 以低精度加载。",
+                    exc_info=True
+                )
+            else:
+                logger.error(f"BGE-M3模型初始化失败：{str(e)}", exc_info=True)
+            raise  # 向上抛出异常，由调用方处理
 
 
 def generate_embeddings(texts):
@@ -93,7 +138,7 @@ def generate_embeddings(texts):
 
     except Exception as e:
         logger.error(f"文本向量生成失败：{str(e)}", exc_info=True)
-        raise  # 不吞异常，向上传递让调用方做重试/降级处理
+        raise e # 不吞异常，向上传递让调用方做重试/降级处理
 
 
 """

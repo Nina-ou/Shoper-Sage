@@ -131,6 +131,9 @@ ENV/
 env.bak/
 venv.bak/
 .idea
+logs/
+output/
+Docker中间件镜像/*.tar
 # Spyder project settings
 .spyderproject
 .spyproject

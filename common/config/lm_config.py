@@ -12,7 +12,7 @@ load_dotenv()
 @dataclass
 class LLMConfig:
     base_url: str
-    api_key : str
+    api_key: str
     vl_model: str
     llm_model: str
     llm_temperature: float

@@ -1,9 +1,8 @@
 import os
 import shutil
-import sys
 import time
 from pathlib import Path
-from zipfile import ZipFile
+from typing import Tuple
 
 import requests
 
@@ -15,7 +14,7 @@ from utils.task_utils import add_running_task, add_done_task
 
 
 @step_log("step_1_validate_and_get_data")
-def step_1_validate_and_get_data(state):
+def step_1_validate_and_get_data(state) -> Tuple[Path,Path]:
     # 从状态中获取pdf_path
     pdf_path = state.get("pdf_path")
     # 从状态中获取local_dir

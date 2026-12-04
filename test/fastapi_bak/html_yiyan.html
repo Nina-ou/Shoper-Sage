@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>📜 游戏风一言语录</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: "Microsoft YaHei", sans-serif;
+            background: #111;
+            background-image: radial-gradient(#222 1px, transparent 1px);
+            background-size: 20px 20px;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #f8e9a1;
+        }
+        /* 游戏外框 */
+        .game-box {
+            border: 4px solid #f8e9a1;
+            box-shadow:
+                0 0 0 2px #704214,
+                0 0 20px #f8e9a144,
+                inset 0 0 30px #00000099;
+            padding: 40px;
+            width: 90%;
+            max-width: 600px;
+            background-color: #181510;
+            position: relative;
+        }
+        .game-box::before {
+            content: "";
+            position: absolute;
+            top: 8px;
+            left: 8px;
+            right: 8px;
+            bottom: 8px;
+            border: 2px dashed #f8e9a155;
+            pointer-events: none;
+        }
+        h1 {
+            text-align: center;
+            font-size: 28px;
+            margin-bottom: 32px;
+            letter-spacing: 4px;
+            text-shadow: 0 0 8px #f8e9a1;
+        }
+        .sentence-wrap {
+            min-height: 140px;
+            padding: 20px;
+            border: 2px solid #443322;
+            background: #0f0d0a;
+            margin-bottom: 30px;
+        }
+        #hitokoto {
+            font-size: 22px;
+            line-height: 1.8;
+            text-align: center;
+            margin-bottom:16px;
+        }
+        #from-who {
+            text-align: right;
+            font-size:18px;
+            color:#d4a76a;
+        }
+        .loading {
+            text-align:center;
+            color:#aaa;
+            display:none;
+        }
+        button {
+            width:100%;
+            padding:14px;
+            font-size:20px;
+            border:3px solid #f8e9a1;
+            background:#3b2b18;
+            color:#f8e9a1;
+            cursor:pointer;
+            transition: all 0.2s;
+            letter-spacing: 2px;
+        }
+        button:hover {
+            background:#503a20;
+            box-shadow: 0 0 12px #f8e9a177;
+        }
+        button:active {
+            transform: scale(0.97);
+        }
+    </style>
+</head>
+<body>
+    <div class="game-box">
+        <h1>【 随机箴言 】</h1>
+        <div class="sentence-wrap">
+            <div class="loading" id="loading">加载中...</div>
+            <div id="hitokoto"></div>
+            <div id="from-who"></div>
+        </div>
+        <button id="refreshBtn">抽取新箴言</button>
+    </div>
+
+    <script>
+        const hitokotoEl = document.getElementById("hitokoto");
+        const fromWhoEl = document.getElementById("from-who");
+        const loadingEl = document.getElementById("loading");
+        const refreshBtn = document.getElementById("refreshBtn");
+
+        async function fetchQuote() {
+            loadingEl.style.display = "block";
+            hitokotoEl.innerText = "";
+            fromWhoEl.innerText = "";
+            try {
+                // 和你的FastAPI地址对应
+                const res = await fetch("http://127.0.0.1:8000/hitokoto");
+                const data = await res.json();
+                hitokotoEl.innerText = data.hitokoto;
+                fromWhoEl.innerText = `—— ${data.from_who || "佚名"}`;
+            } catch (err) {
+                hitokotoEl.innerText = "连接服务器失败，请确认后端服务已经启动！";
+                console.error(err);
+            } finally {
+                loadingEl.style.display = "none";
+            }
+        }
+        refreshBtn.addEventListener("click", fetchQuote);
+        // 页面打开自动加载一句
+        fetchQuote();
+    </script>
+</body>
+</html>

@@ -13,6 +13,7 @@ class EmbeddingConfig:
     bge_m3: str       # 模型仓库标识
     bge_device: str   # 运行设备(cuda:0/cpu)
     bge_fp16: bool    # 是否开启半精度（1=True/0=False）
+    bge_bf16: bool    # CPU 上用 bfloat16 加载，模型内存约减半（1=True/0=False）
 
 # 实例化配置对象，和原代码lm_config风格保持一致
 embedding_config = EmbeddingConfig(
@@ -20,5 +21,6 @@ embedding_config = EmbeddingConfig(
     bge_m3=os.getenv("BGE_M3"),
     bge_device=os.getenv("BGE_DEVICE"),
     # 特殊处理：将.env中的1/0转为布尔值，兼容常见的数字/字符串格式
-    bge_fp16=os.getenv("BGE_FP16") in ("1", "True", "true", 1)
+    bge_fp16=os.getenv("BGE_FP16") in ("1", "True", "true", 1),
+    bge_bf16=os.getenv("BGE_BF16") in ("1", "True", "true", 1)
 )
